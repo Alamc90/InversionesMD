@@ -798,10 +798,13 @@ async getPaymentPlanTemplates(businessId?: string): Promise<PaymentPlanTemplate[
   },
 
   async closeInstallmentPlan(planId: number, vehicleId: number) {
-      // 1. Update status of the installment plan to CERRADO
+      // 1. Update status of the installment plan to CERRADO and record closing timestamp
       const { error: planErr } = await supabase
           .from('installment_plans')
-          .update({ status: 'CERRADO' })
+          .update({ 
+              status: 'CERRADO',
+              closed_at: new Date().toISOString()
+          })
           .eq('id', planId);
           
       if (planErr) throw planErr;
@@ -817,6 +820,87 @@ async getPaymentPlanTemplates(businessId?: string): Promise<PaymentPlanTemplate[
       return { success: true };
   },
 
+  async resumeInstallmentPlan(planId: number, vehicleId: number) {
+      // 1. Check if vehicle is already assigned or has an active plan
+      const { data: vehicle, error: vErr } = await supabase
+          .from('vehicles')
+          .select('id, customer_id, model, plate')
+          .eq('id', vehicleId)
+          .single();
+          
+      if (vErr) throw vErr;
+
+      const { data: activePlans, error: apErr } = await supabase
+          .from('installment_plans')
+          .select('id')
+          .eq('vehicle_id', vehicleId)
+          .eq('status', 'ACTIVO');
+          
+      if (apErr) throw apErr;
+      if (activePlans && activePlans.length > 0) {
+          throw new Error('El vehículo ya tiene otra entrega activa en curso.');
+      }
+
+      // 2. Fetch the plan
+      const { data: plan, error: pErr } = await supabase
+          .from('installment_plans')
+          .select('*')
+          .eq('id', planId)
+          .single();
+          
+      if (pErr) throw pErr;
+
+      // 3. Adjust start_date to pause accumulation of debt during closed days
+      let updatePayload: any = {
+          status: 'ACTIVO',
+          closed_at: null
+      };
+
+      if (plan.closed_at && plan.start_date) {
+          const closedTime = new Date(plan.closed_at).getTime();
+          const nowTime = new Date().getTime();
+          const diffMs = nowTime - closedTime;
+          if (diffMs > 0) {
+              const oldStart = new Date(plan.start_date.split('T')[0] + 'T00:00:00');
+              const shifted = new Date(oldStart.getTime() + diffMs);
+              updatePayload.start_date = shifted.toISOString().split('T')[0];
+          }
+      }
+
+      // 4. Update the plan
+      const { error: planErr } = await supabase
+          .from('installment_plans')
+          .update(updatePayload)
+          .eq('id', planId);
+          
+      if (planErr) throw planErr;
+
+      // 5. Reassign vehicle to customer
+      const { error: vehErr } = await supabase
+          .from('vehicles')
+          .update({ customer_id: plan.customer_id })
+          .eq('id', vehicleId);
+          
+      if (vehErr) throw vehErr;
+
+      return { success: true };
+  },
+
+  async getInstallmentPlanWithDetails(planId: number) {
+      const { data, error } = await supabase
+          .from('installment_plans')
+          .select(`
+              *,
+              customers (*),
+              vehicles (*)
+          `)
+          .eq('id', planId)
+          .single();
+          
+      if (error) throw error;
+      return data;
+  },
+
   async getClosedDeliveries(businessId?: string) {
       const resolvedBusinessId = businessId || await this.getBusinessId();
       
@@ -825,7 +909,7 @@ async getPaymentPlanTemplates(businessId?: string): Promise<PaymentPlanTemplate[
           .select(`
               *,
               customers ( first_name, last_name, cedula, phone ),
-              vehicles ( model, plate, year, color )
+              vehicles ( id, model, plate, year, color )
           `)
           .in('status', ['FINALIZADO', 'CERRADO'])
           .order('id', { ascending: false });

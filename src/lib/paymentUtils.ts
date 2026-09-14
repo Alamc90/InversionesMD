@@ -11,8 +11,25 @@ export function calculateOverdueInfo(plan: any): { overdueInstallments: number, 
     const startDate = startOfDay(new Date(year, month - 1, day));
     const now = startOfDay(new Date());
     
-    if (isAfter(startDate, now)) {
-        // Start date is in the future
+    // Si la entrega está cerrada, congelamos la fecha de corte a closed_at
+    let calculationEndDate = now;
+    if (plan.status === 'CERRADO' && plan.closed_at) {
+        try {
+            const closedDateStr = typeof plan.closed_at === 'string' ? plan.closed_at.split('T')[0] : '';
+            if (closedDateStr) {
+                const [cYear, cMonth, cDay] = closedDateStr.split('-').map(Number);
+                calculationEndDate = startOfDay(new Date(cYear, cMonth - 1, cDay));
+            } else {
+                calculationEndDate = startOfDay(new Date(plan.closed_at));
+            }
+        } catch (e) {
+            console.error("Error parsing closed_at date:", e);
+            calculationEndDate = now;
+        }
+    }
+    
+    if (isAfter(startDate, calculationEndDate)) {
+        // Start date is in the future relative to calculation limit
         return { overdueInstallments: 0, nextDueDate: startDate };
     }
     
@@ -33,15 +50,9 @@ export function calculateOverdueInfo(plan: any): { overdueInstallments: number, 
         const excludedDays = rawExcluded.map((d: string) => dayMap[d.toLowerCase()] ?? -1);
 
         // Calculate periods elapsed (valid days only)
-        let currentDate = new Date(startDate);
-        // Exclude start date itself? Normally start date is Day 0 (no payment due). Payments start on Day 1.
-        // Wait, "usually loans don't pay on Day 0" - so start counting from startDate + 1.
-        // But what if startDate is a valid payment day, and the user pays a cuota?
-        // Let's assume daily payments evaluate the first installment on start_date + 1 valid day.
-        
         let validDaysElapsed = 0;
         let iterDate = addDays(startDate, 1);
-        while (isBefore(iterDate, now) || isSameDay(iterDate, now)) {
+        while (isBefore(iterDate, calculationEndDate) || isSameDay(iterDate, calculationEndDate)) {
             if (!excludedDays.includes(getDay(iterDate))) {
                 validDaysElapsed++;
             }
@@ -68,7 +79,7 @@ export function calculateOverdueInfo(plan: any): { overdueInstallments: number, 
         if (plan.payment_frequency === 'QUINCENAL') daysPerPeriod = 15;
         if (plan.payment_frequency === 'MENSUAL') daysPerPeriod = 30; // Approximation
 
-        const diffTime = now.getTime() - startDate.getTime();
+        const diffTime = calculationEndDate.getTime() - startDate.getTime();
         const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24)); 
         
         periodsElapsed = Math.floor(diffDays / daysPerPeriod);

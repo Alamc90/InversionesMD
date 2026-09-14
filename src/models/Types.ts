@@ -33,4 +33,5 @@ export interface InstallmentPlan {
     payment_frequency?: string;
     start_date?: string;
     down_payment?: number;
+    closed_at?: string;
 }

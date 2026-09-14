@@ -14,6 +14,7 @@ import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Trash2 } from 'lucide-react';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { PaymentManager } from '@/components/PaymentManager';
 
 export const RecordsView = () => {
     const [activeTab, setActiveTab] = useState<'clientes' | 'vehiculos' | 'entregas_terminadas'>('clientes');
@@ -30,6 +31,9 @@ export const RecordsView = () => {
     // New state for customer deletion
     const [deleteCustomerTarget, setDeleteCustomerTarget] = useState<Customer | null>(null);
     const [deletingCustomer, setDeletingCustomer] = useState(false);
+
+    // State for payment manager modal on closed deliveries
+    const [selectedPlanForPayment, setSelectedPlanForPayment] = useState<any | null>(null);
 
     // New state for payment history of closed deliveries
     const [selectedPlanForHistory, setSelectedPlanForHistory] = useState<any | null>(null);
@@ -301,9 +305,9 @@ export const RecordsView = () => {
                                                 <Button 
                                                     variant="outline" 
                                                     size="sm" 
-                                                    onClick={() => openHistoryModal(plan)}
+                                                    onClick={() => setSelectedPlanForPayment(plan)}
                                                 >
-                                                    Ver Pagos
+                                                    Gestionar Pagos
                                                 </Button>
                                             </TableCell>
                                         </TableRow>
@@ -488,6 +492,21 @@ export const RecordsView = () => {
                     </div>
                 </DialogContent>
             </Dialog>
+
+            {selectedPlanForPayment && (
+                <PaymentManager
+                    planId={selectedPlanForPayment.id}
+                    vehicleId={selectedPlanForPayment.vehicle_id || selectedPlanForPayment.vehicles?.id}
+                    isOpen={true}
+                    onClose={() => {
+                        setSelectedPlanForPayment(null);
+                        loadData();
+                    }}
+                    onPaymentComplete={() => {
+                        loadData();
+                    }}
+                />
+            )}
 
         </div>
     );

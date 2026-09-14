@@ -18,13 +18,14 @@ import { PAYMENT_STATUS_LABELS, PAYMENT_STATUS_COLORS, PaymentStatus } from '@/m
 import { PaymentCalculator } from '@/services/PaymentCalculator';
 
 interface Props {
-    vehicleId: number;
+    vehicleId?: number;
+    planId?: number;
     isOpen: boolean;
     onClose: () => void;
     onPaymentComplete?: (newProgress?: number) => void;
 }
 
-export const PaymentManager: React.FC<Props> = ({ vehicleId, isOpen, onClose, onPaymentComplete }) => {
+export const PaymentManager: React.FC<Props> = ({ vehicleId, planId, isOpen, onClose, onPaymentComplete }) => {
     const { hasPermission, business } = useAuth();
     const canAutoApprove = hasPermission('can_approve_payments');
     
@@ -49,48 +50,62 @@ export const PaymentManager: React.FC<Props> = ({ vehicleId, isOpen, onClose, on
     const [isCloseConfirmOpen, setIsCloseConfirmOpen] = useState(false);
     const [closingPlan, setClosingPlan] = useState(false);
 
+    // Resume delivery state
+    const [isResumeConfirmOpen, setIsResumeConfirmOpen] = useState(false);
+    const [resumingPlan, setResumingPlan] = useState(false);
+
     useEffect(() => {
-        if (isOpen && vehicleId) {
+        if (isOpen && (vehicleId || planId)) {
             loadData();
         }
-    }, [isOpen, vehicleId]);
+    }, [isOpen, vehicleId, planId]);
 
     const loadData = async () => {
         setLoadingData(true);
         try {
-            // Parallel fetch: config + vehicle details at the same time
-            const [config, data] = await Promise.all([
-                DataService.getBusinessConfig(),
-                DataService.getVehicleDetails(vehicleId)
-            ]);
+            const config = await DataService.getBusinessConfig();
             setBusinessConfig(config);
-            
-            let plans = Array.isArray(data?.installment_plans) 
-                ? data.installment_plans 
-                : (data?.installment_plans ? [data.installment_plans] : []);
-                
-            if (plans.length > 0) {
-                let plan = plans[0];
-                
-                // Parallel fetch: fresh plan + payment history at the same time
-                const [freshPlan, records] = await Promise.all([
-                    DataService.getInstallmentPlan(plan.id).catch(e => {
+
+            let data: any = null;
+            let plan: any = null;
+
+            if (planId) {
+                const planWithDetails = await DataService.getInstallmentPlanWithDetails(planId);
+                plan = planWithDetails;
+                data = {
+                    ...(planWithDetails.vehicles || {}),
+                    customers: planWithDetails.customers,
+                    installment_plans: [planWithDetails]
+                };
+            } else if (vehicleId) {
+                data = await DataService.getVehicleDetails(vehicleId);
+                let plans = Array.isArray(data?.installment_plans) 
+                    ? data.installment_plans 
+                    : (data?.installment_plans ? [data.installment_plans] : []);
+                if (plans.length > 0) {
+                    plan = plans[0];
+                    const freshPlan = await DataService.getInstallmentPlan(plan.id).catch(e => {
                         console.error("Failed to refresh plan details", e);
                         return null;
-                    }),
-                    DataService.getPaymentHistory(plan.id)
-                ]);
+                    });
+                    if (freshPlan) {
+                        plan = { ...plan, ...freshPlan };
+                    }
+                }
+            }
 
-                if (freshPlan) {
-                    plan = { ...plan, ...freshPlan };
+            if (plan && data) {
+                // Ensure customer information is populated even if vehicle was unassigned upon closing
+                if ((!data.customers || !data.customers.first_name) && plan.customers) {
+                    data.customers = plan.customers;
                 }
 
+                const records = await DataService.getPaymentHistory(plan.id);
                 let allRecords = records || [];
-
                 setHistory(allRecords);
 
                 // Calculate progress manually from APROBADO payments only
-                const approvedPayments = (records || []).filter((r: any) => r.status === 'APROBADO');
+                const approvedPayments = allRecords.filter((r: any) => r.status === 'APROBADO');
                 const regularPayments = approvedPayments.filter((r: any) => !r.note?.toLowerCase().includes('cuota inicial'));
                 
                 const totalPaid = regularPayments.reduce((acc: number, curr: any) => acc + (Number(curr.amount) || 0), 0);
@@ -98,14 +113,10 @@ export const PaymentManager: React.FC<Props> = ({ vehicleId, isOpen, onClose, on
                 const rawPaid = instVal > 0 ? (totalPaid / instVal) : 0;
                 const computedInstallmentsPaid = Number(rawPaid.toFixed(2));
                 
-                // Override potentially stale DB value
                 plan.installments_paid = computedInstallmentsPaid;
-                
-                // Update local state with the corrected plan
-                plans[0] = plan;
-                setDetails({ ...data, installment_plans: plans });
+                data.installment_plans = [plan];
+                setDetails(data);
 
-                // Set default payment amount if needed
                 if (!paymentAmount) {
                      setPaymentAmount(Number(plan.installment_value) || 0);
                 }
@@ -314,9 +325,12 @@ export const PaymentManager: React.FC<Props> = ({ vehicleId, isOpen, onClose, on
 
     const handleCloseDelivery = async () => {
         if (!plan) return;
+        const targetVehicleId = vehicleId || plan.vehicle_id || details?.id;
+        if (!targetVehicleId) return;
+
         setClosingPlan(true);
         try {
-            await DataService.closeInstallmentPlan(plan.id, vehicleId);
+            await DataService.closeInstallmentPlan(plan.id, targetVehicleId);
             toast.success('Entrega cerrada exitosamente. El vehículo ahora está disponible.');
             setIsCloseConfirmOpen(false);
             if (onPaymentComplete) {
@@ -328,6 +342,28 @@ export const PaymentManager: React.FC<Props> = ({ vehicleId, isOpen, onClose, on
             console.error(error);
         } finally {
             setClosingPlan(false);
+        }
+    };
+
+    const handleResumeDelivery = async () => {
+        if (!plan) return;
+        const targetVehicleId = vehicleId || plan.vehicle_id || details?.id;
+        if (!targetVehicleId) return;
+
+        setResumingPlan(true);
+        try {
+            await DataService.resumeInstallmentPlan(plan.id, targetVehicleId);
+            toast.success('Entrega reanudada exitosamente. El vehículo vuelve a estar asignado y activo.');
+            setIsResumeConfirmOpen(false);
+            if (onPaymentComplete) {
+                onPaymentComplete();
+            }
+            onClose();
+        } catch (error: any) {
+            toast.error(`Error al reanudar entrega: ${error.message || 'Error del servidor'}`);
+            console.error(error);
+        } finally {
+            setResumingPlan(false);
         }
     };
 
@@ -398,7 +434,19 @@ export const PaymentManager: React.FC<Props> = ({ vehicleId, isOpen, onClose, on
                 </Button>
 
                 <DialogHeader className="shrink-0">
-                    <DialogTitle>Gestión de Pagos - {details.plate}</DialogTitle>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <DialogTitle>Gestión de Pagos - {details.plate}</DialogTitle>
+                        {plan?.status === 'CERRADO' && (
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-800 border border-red-200">
+                                Entrega Cerrada (Moto Retenida)
+                            </span>
+                        )}
+                        {plan?.status === 'FINALIZADO' && (
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800 border border-green-200">
+                                Entrega Finalizada
+                            </span>
+                        )}
+                    </div>
                 </DialogHeader>
                 
                 {showDetails ? (
@@ -563,15 +611,25 @@ export const PaymentManager: React.FC<Props> = ({ vehicleId, isOpen, onClose, on
                                             </div>
                                         </>
                                     ) : null}
-                                    {plan && plan.status === 'ACTIVO' && hasPermission('can_create_deliveries') && (
+                                    {plan && hasPermission('can_create_deliveries') && (
                                         <div className="pt-4 border-t mt-4">
-                                            <Button 
-                                                variant="destructive" 
-                                                className="w-full bg-red-600 hover:bg-red-700 text-white"
-                                                onClick={() => setIsCloseConfirmOpen(true)}
-                                            >
-                                                Cerrar Entrega (Quitar Moto)
-                                            </Button>
+                                            {plan.status === 'ACTIVO' ? (
+                                                <Button 
+                                                    variant="destructive" 
+                                                    className="w-full bg-red-600 hover:bg-red-700 text-white"
+                                                    onClick={() => setIsCloseConfirmOpen(true)}
+                                                >
+                                                    Cerrar Entrega (Quitar Moto)
+                                                </Button>
+                                            ) : plan.status === 'CERRADO' ? (
+                                                <Button 
+                                                    variant="default" 
+                                                    className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-medium"
+                                                    onClick={() => setIsResumeConfirmOpen(true)}
+                                                >
+                                                    Reanudar Entrega
+                                                </Button>
+                                            ) : null}
                                         </div>
                                     )}
                                 </div>
@@ -583,6 +641,11 @@ export const PaymentManager: React.FC<Props> = ({ vehicleId, isOpen, onClose, on
                         <Card className={overdueInfo.overdueInstallments > 0 ? "border-yellow-500" : "border-green-500"}>
                             <CardHeader className="pb-3"><CardTitle>Estado de Cuenta</CardTitle></CardHeader>
                             <CardContent className="space-y-3">
+                            {plan?.status === 'CERRADO' && (
+                                <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-md text-xs text-amber-900 leading-relaxed">
+                                    <strong>Nota:</strong> Esta entrega se encuentra cerrada. Las cuotas pendientes corresponden al saldo congelado al momento del retiro del vehículo.
+                                </div>
+                            )}
                             <div className="text-center p-4 bg-secondary/10 rounded-lg">
                                 <p className="text-sm text-muted-foreground">Cuotas Pendientes</p>
                                 <p className={`text-4xl font-bold ${overdueInfo.overdueInstallments > 0 ? "text-yellow-500" : "text-green-500"}`}>
@@ -900,6 +963,35 @@ export const PaymentManager: React.FC<Props> = ({ vehicleId, isOpen, onClose, on
                                     className="bg-red-600 hover:bg-red-700 text-white"
                                 >
                                     {closingPlan ? 'Cerrando entrega...' : 'Confirmar Cierre'}
+                                </Button>
+                            </div>
+                        </div>
+                    </DialogContent>
+                </Dialog>
+
+                <Dialog open={isResumeConfirmOpen} onOpenChange={setIsResumeConfirmOpen}>
+                    <DialogContent className="sm:max-w-md">
+                        <DialogHeader>
+                            <DialogTitle>Reanudar Entrega</DialogTitle>
+                        </DialogHeader>
+                        <div className="space-y-4 py-4">
+                            <p className="text-sm text-muted-foreground">
+                                ¿Está seguro de reanudar esta entrega para el cliente <strong>{details.customers?.first_name} {details.customers?.last_name}</strong>?
+                            </p>
+                            <p className="text-sm font-semibold text-blue-800 bg-blue-50 p-3 rounded-lg border border-blue-200">
+                                El vehículo ({details.plate}) volverá a quedar asignado a este cliente y el plan de pagos pasará a estado ACTIVO sin cobrar por los días que la moto estuvo retenida.
+                            </p>
+                            <div className="flex justify-end gap-2 mt-4">
+                                <Button variant="outline" onClick={() => setIsResumeConfirmOpen(false)} disabled={resumingPlan}>
+                                    Cancelar
+                                </Button>
+                                <Button 
+                                    variant="default" 
+                                    onClick={handleResumeDelivery} 
+                                    disabled={resumingPlan}
+                                    className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                                >
+                                    {resumingPlan ? 'Reanudando entrega...' : 'Confirmar Reanudación'}
                                 </Button>
                             </div>
                         </div>
