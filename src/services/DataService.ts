@@ -4,6 +4,7 @@ import { Vehicle } from '../models/Vehicle';
 import { InstallmentPlan } from '../models/Payment';
 import { BusinessConfig } from '../models/BusinessConfig';
 import { PaymentPlanTemplate } from '../models/PaymentPlanTemplate';
+import { fetchAllPaginated } from '../lib/supabasePagination';
 
 /**
  * Cache for schema detection — we check once if the new columns/tables exist.
@@ -220,20 +221,21 @@ export const DataService = {
   async getActiveVehicles(businessId?: string) {
     const resolvedBusinessId = businessId || await this.getBusinessId();
     
-    let query = supabase
-      .from('vehicles')
-      .select(`
-        *,
-        customers ( first_name, last_name ),
-        installment_plans ( id, total_installments, installments_paid, installment_value, start_date, payment_frequency, excluded_days, status )
-      `);
-    
-    if (resolvedBusinessId) {
-      query = query.eq('business_id', resolvedBusinessId);
-    }
+    const data = await fetchAllPaginated<any>(() => {
+      let query = supabase
+        .from('vehicles')
+        .select(`
+          *,
+          customers ( first_name, last_name ),
+          installment_plans ( id, total_installments, installments_paid, installment_value, start_date, payment_frequency, excluded_days, status )
+        `)
+        .order('id', { ascending: true });
       
-    const { data, error } = await query;
-    if (error) throw error;
+      if (resolvedBusinessId) {
+        query = query.eq('business_id', resolvedBusinessId);
+      }
+      return query;
+    });
     
     // Return only vehicles that are currently active (have customer_id and have an active plan)
     return (data || []).filter((v: any) => {
@@ -318,18 +320,18 @@ export const DataService = {
     const newSchema = await isNewSchemaAvailable();
 
     // Only count APROBADO payments if new schema; otherwise count all
-    let query = supabase
-        .from('payment_records')
-        .select('amount, id, note')
-        .eq('plan_id', planId);
-    
-    if (newSchema) {
-        query = query.eq('status', 'APROBADO');
-    }
-
-    const { data: allPayments, error: historyError } = await query;
-
-    if (historyError) throw historyError;
+    const allPayments = await fetchAllPaginated<any>(() => {
+        let query = supabase
+            .from('payment_records')
+            .select('amount, id, note')
+            .eq('plan_id', planId)
+            .order('id', { ascending: true });
+        
+        if (newSchema) {
+            query = query.eq('status', 'APROBADO');
+        }
+        return query;
+    });
     
     let totalPaid = 0;
     if (allPayments) {
@@ -432,24 +434,27 @@ export const DataService = {
     const businessId = await this.getBusinessId();
     if (!businessId) return [];
 
-    const { data, error } = await supabase
-        .from('payment_records')
-        .select(`
-            *,
-            installment_plans (
-                id, vehicle_id, installment_value, total_installments, installments_paid,
-                vehicles (
-                    plate, model, year,
-                    customers ( first_name, last_name )
+    const data = await fetchAllPaginated<any>(() => {
+        return supabase
+            .from('payment_records')
+            .select(`
+                *,
+                installment_plans (
+                    id, vehicle_id, installment_value, total_installments, installments_paid,
+                    vehicles (
+                        plate, model, year,
+                        customers ( first_name, last_name )
+                    )
                 )
-            )
-        `)
-        .eq('business_id', businessId)
-        .eq('status', 'PENDIENTE')
-        .order('payment_date', { ascending: false });
+            `)
+            .eq('business_id', businessId)
+            .eq('status', 'PENDIENTE')
+            .order('id', { ascending: true });
+    });
 
-    if (error) throw error;
-    return data || [];
+    return (data || []).sort((a: any, b: any) => 
+        new Date(b.payment_date || 0).getTime() - new Date(a.payment_date || 0).getTime()
+    );
   },
 
   async getPaymentHistory(planId: number) {
@@ -637,18 +642,21 @@ async getPaymentPlanTemplates(businessId?: string): Promise<PaymentPlanTemplate[
   async getCustomers() {
       const businessId = await this.getBusinessId();
       
-      let query = supabase
-          .from('customers')
-          .select('*')
-          .order('first_name', { ascending: true });
+      const data = await fetchAllPaginated<Customer>(() => {
+          let query = supabase
+              .from('customers')
+              .select('*')
+              .order('id', { ascending: true });
 
-      if (businessId) {
-          query = query.eq('business_id', businessId);
-      }
+          if (businessId) {
+              query = query.eq('business_id', businessId);
+          }
+          return query;
+      });
 
-      const { data, error } = await query;
-      if (error) throw error;
-      return data;
+      return (data || []).sort((a: any, b: any) => 
+          (a.first_name || '').localeCompare(b.first_name || '')
+      );
   },
 
   async updateCustomer(id: number, customerData: Partial<Customer>) {
@@ -666,18 +674,21 @@ async getPaymentPlanTemplates(businessId?: string): Promise<PaymentPlanTemplate[
   async getVehicles() {
       const businessId = await this.getBusinessId();
       
-      let query = supabase
-          .from('vehicles')
-          .select('*, customers(first_name, last_name, cedula)')
-          .order('model', { ascending: true });
+      const data = await fetchAllPaginated<Vehicle>(() => {
+          let query = supabase
+              .from('vehicles')
+              .select('*, customers(first_name, last_name, cedula)')
+              .order('id', { ascending: true });
 
-      if (businessId) {
-          query = query.eq('business_id', businessId);
-      }
+          if (businessId) {
+              query = query.eq('business_id', businessId);
+          }
+          return query;
+      });
 
-      const { data, error } = await query;
-      if (error) throw error;
-      return data;
+      return (data || []).sort((a: any, b: any) => 
+          (a.model || '').localeCompare(b.model || '')
+      );
   },
 
   async updateVehicle(id: number, vehicleData: Partial<Vehicle>) {
@@ -904,22 +915,23 @@ async getPaymentPlanTemplates(businessId?: string): Promise<PaymentPlanTemplate[
   async getClosedDeliveries(businessId?: string) {
       const resolvedBusinessId = businessId || await this.getBusinessId();
       
-      let query = supabase
-          .from('installment_plans')
-          .select(`
-              *,
-              customers ( first_name, last_name, cedula, phone ),
-              vehicles ( id, model, plate, year, color )
-          `)
-          .in('status', ['FINALIZADO', 'CERRADO'])
-          .order('id', { ascending: false });
-          
-      if (resolvedBusinessId) {
-          query = query.eq('business_id', resolvedBusinessId);
-      }
-      
-      const { data, error } = await query;
-      if (error) throw error;
-      return data || [];
+      const data = await fetchAllPaginated<any>(() => {
+          let query = supabase
+              .from('installment_plans')
+              .select(`
+                  *,
+                  customers ( first_name, last_name, cedula, phone ),
+                  vehicles ( id, model, plate, year, color )
+              `)
+              .in('status', ['FINALIZADO', 'CERRADO'])
+              .order('id', { ascending: true });
+              
+          if (resolvedBusinessId) {
+              query = query.eq('business_id', resolvedBusinessId);
+          }
+          return query;
+      });
+
+      return (data || []).sort((a: any, b: any) => (b.id || 0) - (a.id || 0));
   }
 };
