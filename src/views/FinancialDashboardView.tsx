@@ -15,7 +15,8 @@ import { formatCurrency, parseCurrency } from '@/lib/utils';
 import { toast } from 'sonner';
 import { 
     TrendingUp, TrendingDown, DollarSign, Plus, Trash2,
-    ArrowUpCircle, ArrowDownCircle, Calendar, Wallet, PiggyBank
+    ArrowUpCircle, ArrowDownCircle, Calendar, Wallet, PiggyBank,
+    RefreshCw
 } from 'lucide-react';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 
@@ -30,6 +31,7 @@ export const FinancialDashboardView = () => {
         balance: 0,
         transactions: [],
     });
+    const [globalBalance, setGlobalBalance] = useState<number>(0);
     const [loading, setLoading] = useState(true);
     const [showAddExpense, setShowAddExpense] = useState(false);
     const [showAddCash, setShowAddCash] = useState(false);
@@ -50,8 +52,18 @@ export const FinancialDashboardView = () => {
         if (!business?.id) return;
         setLoading(true);
         try {
-            const data = await FinancialService.getFinancialSummary(business.id, period);
-            setSummary(data);
+            if (period === 'todo') {
+                const data = await FinancialService.getFinancialSummary(business.id, 'todo');
+                setSummary(data);
+                setGlobalBalance(data.balance);
+            } else {
+                const [data, totalBal] = await Promise.all([
+                    FinancialService.getFinancialSummary(business.id, period),
+                    FinancialService.getGlobalBalance(business.id)
+                ]);
+                setSummary(data);
+                setGlobalBalance(totalBal);
+            }
         } catch (error) {
             console.error('Error loading summary:', error);
             toast.error('Error al cargar el balance');
@@ -135,11 +147,41 @@ export const FinancialDashboardView = () => {
 
     return (
         <div className="space-y-4 md:space-y-6 max-w-6xl mx-auto">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 sm:gap-4">
-                <div>
-                    <h2 className="text-2xl md:text-3xl font-bold tracking-tight">Balance Financiero</h2>
-                    <p className="text-muted-foreground">Resumen de ingresos, egresos y ganancias</p>
+            <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-4 flex-wrap">
+                    <div>
+                        <h2 className="text-2xl md:text-3xl font-bold tracking-tight">Balance Financiero</h2>
+                        <p className="text-muted-foreground">Resumen de ingresos, egresos y ganancias</p>
+                    </div>
+
+                    {/* Stockwear-style Balance Pill & Refresh Button */}
+                    <div className="flex items-center gap-2">
+                        <Button 
+                            type="button"
+                            variant="outline" 
+                            size="icon" 
+                            onClick={() => loadSummary()} 
+                            disabled={loading}
+                            className="h-12 w-12 rounded-2xl bg-card border shadow-sm hover:bg-muted shrink-0 transition-colors" 
+                            title="Actualizar balance"
+                        >
+                            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin text-muted-foreground' : 'text-foreground'}`} />
+                        </Button>
+
+                        <div className="flex items-center gap-3.5 px-5 py-2.5 bg-card border rounded-[22px] shadow-sm">
+                            <Wallet className="h-6 w-6 text-emerald-600 shrink-0" />
+                            <div className="flex flex-col justify-center">
+                                <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase leading-tight mb-1">
+                                    BALANCE
+                                </span>
+                                <span className={`text-lg md:text-xl font-bold tracking-tight leading-tight ${globalBalance >= 0 ? 'text-foreground' : 'text-orange-600'}`}>
+                                    $ {loading ? '...' : formatCurrency(globalBalance)}
+                                </span>
+                            </div>
+                        </div>
+                    </div>
                 </div>
+
                 <div className="flex gap-2 items-center">
                     <Calendar className="h-4 w-4 text-muted-foreground" />
                     <Select value={period} onValueChange={(v: ReportPeriod) => setPeriod(v)}>

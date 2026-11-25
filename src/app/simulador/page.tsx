@@ -53,15 +53,21 @@ export default function SimuladorPage() {
     // --- Live Liquidation Calculation ---
     const remainingInst = Math.max(0, installments - installmentsPaid);
     let remainingMonths = 0;
-    if (frequency === 'MENSUAL') remainingMonths = remainingInst;
-    else if (frequency === 'QUINCENAL') remainingMonths = remainingInst / 2;
-    else if (frequency === 'SEMANAL') remainingMonths = remainingInst / 4;
-    else if (frequency === 'DIARIO') {
-        const excludedCount = excludedDay !== 'ninguno' ? 1 : 0;
-        const daysPerMonth = 30 - (excludedCount * 4.3);
-        remainingMonths = remainingInst / Math.max(1, daysPerMonth);
+    const numMonths = Number(months) || 0;
+    const numInstallments = Number(installments) || 0;
+    if (numMonths > 0 && numInstallments > 0) {
+        remainingMonths = Math.max(0, Math.round(numMonths * (remainingInst / numInstallments)));
+    } else {
+        if (frequency === 'MENSUAL') remainingMonths = remainingInst;
+        else if (frequency === 'QUINCENAL') remainingMonths = remainingInst / 2;
+        else if (frequency === 'SEMANAL') remainingMonths = remainingInst / 4;
+        else if (frequency === 'DIARIO') {
+            const excludedCount = excludedDay !== 'ninguno' ? 1 : 0;
+            const daysPerMonth = Math.max(1, 30 - (excludedCount * 4.3));
+            remainingMonths = remainingInst / daysPerMonth;
+        }
+        remainingMonths = Math.round(remainingMonths);
     }
-    remainingMonths = Math.round(remainingMonths);
 
     const liqInterest = remainingMonths * (Number(liquidationPercentage) / 100) * price;
     const totalGiven = installmentsPaid * installmentValue; // Removiendo downPayment del total recaudado a la fecha para este calculo

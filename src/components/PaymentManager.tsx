@@ -179,38 +179,88 @@ export const PaymentManager: React.FC<Props> = ({ vehicleId, planId, isOpen, onC
         setIsLiquidationOpen(true);
     };
 
+    /**
+     * Helper to calculate liquidation details accurately
+     */
+    const calculateLiquidation = (p: any, liquidationPct: number, totalDownPaymentPaid: number = 0) => {
+        if (!p) {
+            return {
+                remainingMonths: 0,
+                originalBikePrice: 0,
+                liquidationInterest: 0,
+                totalGiven: 0,
+                amountToPay: 0,
+            };
+        }
+
+        const totalInstallments = Number(p.total_installments) || 0;
+        const installmentsPaid = Number(p.installments_paid) || 0;
+        const installmentVal = Number(p.installment_value) || 0;
+        const totalDownPayment = Number(p.down_payment) || 0;
+        const capitalAmount = Number(p.capital_amount) || 0;
+        const interestRate = Number(p.interest_rate) || 0;
+        const remainingInst = Math.max(0, totalInstallments - installmentsPaid);
+
+        let remainingMonths = 0;
+
+        // Prioridad 1: Si tenemos capital e interés, deducir meses originales exactos del plan
+        const totalExpectedInterest = (totalInstallments * installmentVal) - capitalAmount;
+        if (capitalAmount > 0 && interestRate > 0 && totalExpectedInterest > 0) {
+            const deducedOriginalMonths = totalExpectedInterest / (capitalAmount * (interestRate / 100));
+            if (deducedOriginalMonths > 0 && totalInstallments > 0) {
+                remainingMonths = Math.max(0, Math.round(deducedOriginalMonths * (remainingInst / totalInstallments)));
+            }
+        }
+
+        // Prioridad 2: Si no se pudo deducir por fórmula financiera, convertir según frecuencia
+        if (remainingMonths === 0 && remainingInst > 0) {
+            const freq = p.payment_frequency || 'MENSUAL';
+            if (freq === 'MENSUAL') {
+                remainingMonths = remainingInst;
+            } else if (freq === 'QUINCENAL') {
+                remainingMonths = remainingInst / 2;
+            } else if (freq === 'SEMANAL') {
+                remainingMonths = remainingInst / 4;
+            } else if (freq === 'DIARIO') {
+                let excludedCount = 0;
+                if (Array.isArray(p.excluded_days)) {
+                    excludedCount = p.excluded_days.length;
+                } else if (typeof p.excluded_days === 'string') {
+                    excludedCount = p.excluded_days.split(',').map((d: string) => d.trim()).filter(Boolean).length;
+                }
+                // Días hábiles al mes: 30 menos los días excluidos semanales (aprox. 4.3 semanas/mes)
+                // Ej: Si excluye 'Domingo' (1 día), 30 - 4.3 = ~25.7 días/mes
+                const daysPerMonth = Math.max(1, 30 - (excludedCount * 4.3));
+                remainingMonths = remainingInst / daysPerMonth;
+            }
+            remainingMonths = Math.max(1, Math.round(remainingMonths));
+        }
+
+        const originalBikePrice = capitalAmount + totalDownPayment;
+        const liqPerc = Number(liquidationPct) || 0;
+        const liquidationInterest = remainingMonths * (liqPerc / 100) * originalBikePrice;
+        const totalGiven = (installmentsPaid * installmentVal) + totalDownPaymentPaid;
+        const amountToPay = Math.max(0, originalBikePrice + liquidationInterest - totalGiven);
+
+        return {
+            remainingMonths,
+            originalBikePrice,
+            liquidationInterest,
+            totalGiven,
+            amountToPay,
+        };
+    };
+
     const confirmLiquidation = () => {
         const plans = Array.isArray(details?.installment_plans) ? details.installment_plans : (details?.installment_plans ? [details.installment_plans] : []);
         if (plans.length > 0) {
             const p = plans[0];
-            
-            const remainingInst = Math.max(0, Number(p.total_installments) - Number(p.installments_paid));
-            let remainingMonths = 0;
-            const freq = p.payment_frequency;
-            
-            if (freq === 'MENSUAL') remainingMonths = remainingInst;
-            else if (freq === 'QUINCENAL') remainingMonths = remainingInst / 2;
-            else if (freq === 'SEMANAL') remainingMonths = remainingInst / 4;
-            else if (freq === 'DIARIO') {
-                const excludedCount = p.excluded_days?.length || 0;
-                const daysPerMonth = 30 - (excludedCount * 4.3);
-                remainingMonths = remainingInst / Math.max(1, daysPerMonth);
-            }
-            // Redondear meses a su valor más cercano para cálculo equitativo
-            remainingMonths = Math.round(remainingMonths);
-            const originalBikePrice = (Number(p.capital_amount) || 0) + (Number(p.down_payment) || 0);
-            
+            const liqCalc = calculateLiquidation(p, Number(liquidationPercentage) || 0, totalDownPaymentPaid);
             const liqPerc = Number(liquidationPercentage) || 0;
-            const liquidationInterest = remainingMonths * (liqPerc / 100) * originalBikePrice;
-            
-            // Total ya pagado, sin contar abonos a la inicial
-            const totalGiven = Number(p.installments_paid) * Number(p.installment_value);
-            
-            const amountToPay = Math.max(0, originalBikePrice + liquidationInterest - totalGiven);
 
-            setPaymentAmount(Math.round(amountToPay));
+            setPaymentAmount(Math.round(liqCalc.amountToPay));
             setPaymentType('regular');
-            setPaymentNote(`Liquidación Total Anticipada (Interés: ${liqPerc}%, Meses faltantes: ${remainingMonths})`);
+            setPaymentNote(`Liquidación Total Anticipada (Interés: ${liqPerc}%, Meses faltantes: ${liqCalc.remainingMonths})`);
             
             setIsLiquidationOpen(false);
             setShowCustomAmount(true);
@@ -400,22 +450,13 @@ export const PaymentManager: React.FC<Props> = ({ vehicleId, planId, isOpen, onC
     const remainingDownPayment = Math.max(0, totalDownPayment - totalDownPaymentPaid);
 
     // --- Live Liquidation Calculation ---
-    const liqRemainingInst = Math.max(0, totalInstallments - installmentsPaid);
-    let liqRemainingMonths = 0;
-    const liqFreq = plan?.payment_frequency || 'MENSUAL';
-    if (liqFreq === 'MENSUAL') liqRemainingMonths = liqRemainingInst;
-    else if (liqFreq === 'QUINCENAL') liqRemainingMonths = liqRemainingInst / 2;
-    else if (liqFreq === 'SEMANAL') liqRemainingMonths = liqRemainingInst / 4;
-    else if (liqFreq === 'DIARIO') {
-        const excludedCount = plan?.excluded_days?.length || 0;
-        const daysPerMonth = 30 - (excludedCount * 4.3);
-        liqRemainingMonths = liqRemainingInst / Math.max(1, daysPerMonth);
-    }
-    liqRemainingMonths = Math.round(liqRemainingMonths);
-    const liqOriginalBikePrice = (Number(plan?.capital_amount) || 0) + totalDownPayment;
-    const liqInterest = liqRemainingMonths * ((Number(liquidationPercentage) || 0) / 100) * liqOriginalBikePrice;
-    const liqTotalGiven = (installmentsPaid * installmentVal) + totalDownPaymentPaid;
-    const liqAmountToPay = Math.max(0, liqOriginalBikePrice + liqInterest - liqTotalGiven);
+    const {
+        remainingMonths: liqRemainingMonths,
+        originalBikePrice: liqOriginalBikePrice,
+        liquidationInterest: liqInterest,
+        totalGiven: liqTotalGiven,
+        amountToPay: liqAmountToPay,
+    } = calculateLiquidation(plan, Number(liquidationPercentage) || 0, totalDownPaymentPaid);
 
     return (
         <Dialog open={isOpen} onOpenChange={(open) => {
