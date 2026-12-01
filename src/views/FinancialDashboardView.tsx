@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -10,19 +10,35 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { FinancialService } from '@/services/FinancialService';
 import { useAuth } from '@/contexts/AuthContext';
-import { FinancialSummary, FinancialTransaction, ReportPeriod, CATEGORY_LABELS, EXPENSE_CATEGORIES, TransactionCategory } from '@/models/FinancialTransaction';
+import { FinancialSummary, FinancialTransaction, ExpenseRequest, ReportPeriod, TransactionTypeFilter, CATEGORY_LABELS, EXPENSE_CATEGORIES, TransactionCategory } from '@/models/FinancialTransaction';
 import { formatCurrency, parseCurrency } from '@/lib/utils';
 import { toast } from 'sonner';
 import { 
     TrendingUp, TrendingDown, DollarSign, Plus, Trash2,
     ArrowUpCircle, ArrowDownCircle, Calendar, Wallet, PiggyBank,
-    RefreshCw
+    RefreshCw, Clock
 } from 'lucide-react';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 
+const getLocalDateString = (date: Date = new Date()): string => {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+};
+
+const parseLocalDate = (dateStr: string): Date => {
+    const [year, month, day] = dateStr.split('-').map(Number);
+    return new Date(year, month - 1, day);
+};
+
 export const FinancialDashboardView = () => {
-    const { business } = useAuth();
+    const { business, hasPermission } = useAuth();
+    const canAutoApprove = hasPermission('can_approve_payments');
     const [period, setPeriod] = useState<ReportPeriod>('mensual');
+    const [selectedDate, setSelectedDate] = useState<string>(() => getLocalDateString());
+    const [transactionFilter, setTransactionFilter] = useState<TransactionTypeFilter>('TODAS');
+    const dateInputRef = useRef<HTMLInputElement>(null);
     const [summary, setSummary] = useState<FinancialSummary>({
         totalIncome: 0,
         totalExpenses: 0,
@@ -31,46 +47,45 @@ export const FinancialDashboardView = () => {
         balance: 0,
         transactions: [],
     });
+    const [pendingExpenses, setPendingExpenses] = useState<ExpenseRequest[]>([]);
     const [globalBalance, setGlobalBalance] = useState<number>(0);
     const [loading, setLoading] = useState(true);
     const [showAddExpense, setShowAddExpense] = useState(false);
     const [showAddCash, setShowAddCash] = useState(false);
+    const [submittingExpense, setSubmittingExpense] = useState(false);
     
     // Expense form
     const [expenseCategory, setExpenseCategory] = useState<TransactionCategory>('COMPRA_VEHICULO');
     const [expenseAmount, setExpenseAmount] = useState(0);
     const [expenseDescription, setExpenseDescription] = useState('');
-    const [expenseDate, setExpenseDate] = useState(new Date().toISOString().split('T')[0]);
+    const [expenseDate, setExpenseDate] = useState(() => getLocalDateString());
 
     // Add cash form
     const [cashAmount, setCashAmount] = useState(0);
     const [cashDescription, setCashDescription] = useState('');
-    const [cashDate, setCashDate] = useState(new Date().toISOString().split('T')[0]);
+    const [cashDate, setCashDate] = useState(() => getLocalDateString());
     const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
 
     const loadSummary = useCallback(async () => {
         if (!business?.id) return;
         setLoading(true);
         try {
-            if (period === 'todo') {
-                const data = await FinancialService.getFinancialSummary(business.id, 'todo');
-                setSummary(data);
-                setGlobalBalance(data.balance);
-            } else {
-                const [data, totalBal] = await Promise.all([
-                    FinancialService.getFinancialSummary(business.id, period),
-                    FinancialService.getGlobalBalance(business.id)
-                ]);
-                setSummary(data);
-                setGlobalBalance(totalBal);
-            }
+            const referenceDate = parseLocalDate(selectedDate);
+            const [data, totalBal, pendingReqs] = await Promise.all([
+                FinancialService.getFinancialSummary(business.id, period, referenceDate),
+                FinancialService.getGlobalBalance(business.id),
+                FinancialService.getPendingExpenseRequests(business.id),
+            ]);
+            setSummary(data);
+            setGlobalBalance(totalBal);
+            setPendingExpenses(pendingReqs);
         } catch (error) {
             console.error('Error loading summary:', error);
             toast.error('Error al cargar el balance');
         } finally {
             setLoading(false);
         }
-    }, [business?.id, period]);
+    }, [business?.id, period, selectedDate]);
 
     useEffect(() => {
         if (business?.id) {
@@ -80,25 +95,40 @@ export const FinancialDashboardView = () => {
 
     const handleAddExpense = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!business?.id || expenseAmount <= 0) return;
+        if (!business?.id || expenseAmount <= 0 || submittingExpense) return;
 
+        setSubmittingExpense(true);
         try {
-            await FinancialService.createTransaction({
-                business_id: business.id,
-                type: 'EGRESO',
-                category: expenseCategory,
-                amount: expenseAmount,
-                description: expenseDescription,
-                transaction_date: new Date(expenseDate + 'T12:00:00').toISOString(),
-            });
-            toast.success('Egreso registrado');
+            const txDateIso = new Date(expenseDate + 'T12:00:00').toISOString();
+            if (canAutoApprove) {
+                await FinancialService.createTransaction({
+                    business_id: business.id,
+                    type: 'EGRESO',
+                    category: expenseCategory,
+                    amount: expenseAmount,
+                    description: expenseDescription,
+                    transaction_date: txDateIso,
+                });
+                toast.success('Egreso registrado');
+            } else {
+                await FinancialService.createExpenseRequest({
+                    business_id: business.id,
+                    category: expenseCategory,
+                    amount: expenseAmount,
+                    description: expenseDescription,
+                    transaction_date: txDateIso,
+                });
+                toast.success('Egreso registrado como PENDIENTE. Requiere aprobación de un administrador.');
+            }
             setShowAddExpense(false);
             setExpenseAmount(0);
             setExpenseDescription('');
             setExpenseCategory('COMPRA_VEHICULO');
             loadSummary();
-        } catch (error) {
-            toast.error('Error al registrar egreso');
+        } catch (error: any) {
+            toast.error(error?.message || 'Error al registrar egreso');
+        } finally {
+            setSubmittingExpense(false);
         }
     };
 
@@ -136,14 +166,32 @@ export const FinancialDashboardView = () => {
         }
     };
 
+    const formattedSelectedDate = parseLocalDate(selectedDate).toLocaleDateString('es-CO', {
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+    });
+
     const periodLabel = (p: ReportPeriod) => {
+        const isToday = selectedDate === getLocalDateString();
+        const refDate = parseLocalDate(selectedDate);
         switch (p) {
-            case 'diario': return 'Hoy';
-            case 'semanal': return 'Esta Semana';
-            case 'mensual': return 'Este Mes';
-            case 'todo': return 'Todo el Historial';
+            case 'diario':
+                return isToday ? 'Hoy' : refDate.toLocaleDateString('es-CO', { day: 'numeric', month: 'short', year: 'numeric' });
+            case 'semanal': {
+                if (isToday) return 'Esta Semana';
+                const { startDate, endDate } = FinancialService.getDateRange('semanal', refDate);
+                return `${startDate.toLocaleDateString('es-CO', { day: 'numeric', month: 'short' })} - ${endDate.toLocaleDateString('es-CO', { day: 'numeric', month: 'short' })}`;
+            }
+            case 'mensual':
+                return isToday ? 'Este Mes' : refDate.toLocaleDateString('es-CO', { month: 'long', year: 'numeric' });
         }
     };
+
+    const filteredTransactions = summary.transactions.filter((t) => {
+        if (transactionFilter === 'TODAS') return true;
+        return t.type === transactionFilter;
+    });
 
     return (
         <div className="space-y-4 md:space-y-6 max-w-6xl mx-auto">
@@ -182,19 +230,35 @@ export const FinancialDashboardView = () => {
                     </div>
                 </div>
 
-                <div className="flex gap-2 items-center">
-                    <Calendar className="h-4 w-4 text-muted-foreground" />
+                <div className="flex flex-wrap gap-2 items-center w-full sm:w-auto">
                     <Select value={period} onValueChange={(v: ReportPeriod) => setPeriod(v)}>
-                        <SelectTrigger className="w-[160px]">
+                        <SelectTrigger className="w-[140px] rounded-xl bg-background shadow-sm">
                             <SelectValue />
                         </SelectTrigger>
-                        <SelectContent>
+                        <SelectContent className="rounded-xl">
                             <SelectItem value="diario">Diario</SelectItem>
                             <SelectItem value="semanal">Semanal</SelectItem>
                             <SelectItem value="mensual">Mensual</SelectItem>
-                            <SelectItem value="todo">Todo</SelectItem>
                         </SelectContent>
                     </Select>
+
+                    <div
+                        onClick={() => dateInputRef.current?.showPicker?.()}
+                        className="relative flex items-center gap-2.5 h-10 px-4 rounded-xl border border-input bg-background text-sm font-medium shadow-sm hover:bg-muted/50 transition-colors cursor-pointer select-none"
+                    >
+                        <Calendar className="h-4 w-4 text-foreground shrink-0" />
+                        <span className="whitespace-nowrap">{formattedSelectedDate}</span>
+                        <input
+                            ref={dateInputRef}
+                            type="date"
+                            value={selectedDate}
+                            onChange={(e) => {
+                                if (e.target.value) setSelectedDate(e.target.value);
+                            }}
+                            aria-label="Seleccionar fecha"
+                            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                        />
+                    </div>
                 </div>
             </div>
 
@@ -268,12 +332,37 @@ export const FinancialDashboardView = () => {
                 </Button>
             </div>
 
+            {/* Transactions Filter Segmented Control */}
+            <div className="grid grid-cols-3 p-1 bg-muted rounded-2xl">
+                {([
+                    { value: 'TODAS', label: 'Todas las transacciones' },
+                    { value: 'INGRESO', label: 'Ingresos' },
+                    { value: 'EGRESO', label: 'Egresos' },
+                ] as const).map((tab) => {
+                    const isActive = transactionFilter === tab.value;
+                    return (
+                        <button
+                            key={tab.value}
+                            type="button"
+                            onClick={() => setTransactionFilter(tab.value)}
+                            className={`py-2 px-3 rounded-xl text-xs sm:text-sm font-medium transition-all truncate ${
+                                isActive
+                                    ? 'bg-background text-foreground shadow-sm'
+                                    : 'text-muted-foreground hover:text-foreground'
+                            }`}
+                        >
+                            {tab.label}
+                        </button>
+                    );
+                })}
+            </div>
+
             {/* Transactions Table */}
             <Card>
                 <CardHeader>
                     <CardTitle>Transacciones - {periodLabel(period)}</CardTitle>
                     <CardDescription>
-                        {summary.transactions.length} transacción(es) encontrada(s)
+                        {filteredTransactions.length} transacción(es) encontrada(s)
                     </CardDescription>
                 </CardHeader>
                 <CardContent>
@@ -290,7 +379,7 @@ export const FinancialDashboardView = () => {
                                 </TableRow>
                             </TableHeader>
                             <TableBody>
-                                {summary.transactions.map((t) => (
+                                {filteredTransactions.map((t) => (
                                     <TableRow key={t.id}>
                                         <TableCell className="text-sm">
                                             {new Date(t.transaction_date!).toLocaleDateString('es-CO')}
@@ -338,10 +427,14 @@ export const FinancialDashboardView = () => {
                                         </TableCell>
                                     </TableRow>
                                 ))}
-                                {summary.transactions.length === 0 && (
+                                {filteredTransactions.length === 0 && (
                                     <TableRow>
                                         <TableCell colSpan={6} className="text-center py-8 text-muted-foreground">
-                                            No hay transacciones en este período
+                                            {transactionFilter === 'INGRESO'
+                                                ? 'No hay ingresos en este período'
+                                                : transactionFilter === 'EGRESO'
+                                                    ? 'No hay egresos en este período'
+                                                    : 'No hay transacciones en este período'}
                                         </TableCell>
                                     </TableRow>
                                 )}
@@ -351,12 +444,75 @@ export const FinancialDashboardView = () => {
                 </CardContent>
             </Card>
 
+            {pendingExpenses.length > 0 && (
+                <Card className="border-yellow-200">
+                    <CardHeader className="pb-3">
+                        <CardTitle className="text-base flex items-center gap-2">
+                            <Clock className="h-4 w-4 text-yellow-600" />
+                            Egresos Pendientes de Aprobación
+                        </CardTitle>
+                        <CardDescription>
+                            Estos egresos no se descuentan del balance hasta que un usuario autorizado los apruebe.
+                        </CardDescription>
+                    </CardHeader>
+                    <CardContent>
+                        <div className="border rounded-md overflow-auto">
+                            <Table className="min-w-[550px]">
+                                <TableHeader>
+                                    <TableRow>
+                                        <TableHead className="text-xs sm:text-sm">Fecha</TableHead>
+                                        <TableHead className="text-xs sm:text-sm">Estado</TableHead>
+                                        <TableHead className="text-xs sm:text-sm">Categoría</TableHead>
+                                        <TableHead className="text-xs sm:text-sm">Descripción</TableHead>
+                                        <TableHead className="text-xs sm:text-sm">Registrado por</TableHead>
+                                        <TableHead className="text-xs sm:text-sm text-right">Monto</TableHead>
+                                    </TableRow>
+                                </TableHeader>
+                                <TableBody>
+                                    {pendingExpenses.map((req) => (
+                                        <TableRow key={req.id}>
+                                            <TableCell className="text-sm">
+                                                {new Date(req.transaction_date).toLocaleDateString('es-CO')}
+                                            </TableCell>
+                                            <TableCell>
+                                                <span className="inline-flex items-center gap-1 text-xs font-medium px-2 py-1 rounded-full bg-yellow-50 text-yellow-700 border border-yellow-200">
+                                                    <Clock className="h-3 w-3" />
+                                                    Pendiente
+                                                </span>
+                                            </TableCell>
+                                            <TableCell className="text-sm">
+                                                {CATEGORY_LABELS[req.category] || req.category}
+                                            </TableCell>
+                                            <TableCell className="text-sm max-w-[200px] truncate">
+                                                {req.description || '-'}
+                                            </TableCell>
+                                            <TableCell className="text-sm text-muted-foreground">
+                                                {req.created_by_name || '-'}
+                                            </TableCell>
+                                            <TableCell className="text-right font-medium text-yellow-700">
+                                                -{formatCurrency(req.amount)}
+                                            </TableCell>
+                                        </TableRow>
+                                    ))}
+                                </TableBody>
+                            </Table>
+                        </div>
+                    </CardContent>
+                </Card>
+            )}
+
             {/* Add Expense Dialog */}
             <Dialog open={showAddExpense} onOpenChange={setShowAddExpense}>
                 <DialogContent className="max-w-md">
                     <DialogHeader>
                         <DialogTitle>Registrar Egreso</DialogTitle>
                     </DialogHeader>
+                    {!canAutoApprove && (
+                        <div className="p-3 bg-yellow-50 border border-yellow-200 rounded-md text-xs text-yellow-800 flex items-center gap-2">
+                            <Clock className="h-4 w-4 shrink-0 text-yellow-600" />
+                            <span>Este egreso quedará como <strong>PENDIENTE</strong> hasta que un usuario autorizado lo apruebe.</span>
+                        </div>
+                    )}
                     <form onSubmit={handleAddExpense} className="space-y-4">
                         <div className="space-y-2">
                             <Label>Categoría</Label>
@@ -401,8 +557,10 @@ export const FinancialDashboardView = () => {
                             />
                         </div>
                         <div className="flex justify-end gap-2 pt-2">
-                            <Button type="button" variant="outline" onClick={() => setShowAddExpense(false)}>Cancelar</Button>
-                            <Button type="submit">Registrar</Button>
+                            <Button type="button" variant="outline" onClick={() => setShowAddExpense(false)} disabled={submittingExpense}>Cancelar</Button>
+                            <Button type="submit" disabled={submittingExpense}>
+                                {submittingExpense ? 'Registrando...' : 'Registrar'}
+                            </Button>
                         </div>
                     </form>
                 </DialogContent>

@@ -71,7 +71,7 @@ export const PERMISSION_LABELS: Record<keyof UserPermissions, string> = {
     can_view_dashboard: 'Ver Dashboard de Vehículos',
     can_create_deliveries: 'Crear Entregas de Vehículos',
     can_process_payments: 'Registrar Pagos',
-    can_approve_payments: 'Aprobar/Denegar Pagos',
+    can_approve_payments: 'Aprobar/Denegar Pagos y Egresos',
     can_view_balance: 'Ver Balance Financiero',
     can_manage_records: 'Gestionar Registros (Clientes/Vehículos)',
     can_manage_config: 'Configuración del Negocio',

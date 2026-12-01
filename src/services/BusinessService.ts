@@ -197,6 +197,7 @@ export const BusinessService = {
             'vehicles',
             'customers',
             'financial_transactions',
+            'expense_requests',
             'payment_plan_templates',
         ];
 
@@ -206,7 +207,12 @@ export const BusinessService = {
                 .delete()
                 .eq('business_id', businessId);
             if (error) {
-                throw new Error(`Error al limpiar ${table}: ${error.message}`);
+                const isMissingOptionalTable =
+                    table === 'expense_requests' &&
+                    (error.code === '42P01' || error.code === 'PGRST205' || error.message?.includes('does not exist'));
+                if (!isMissingOptionalTable) {
+                    throw new Error(`Error al limpiar ${table}: ${error.message}`);
+                }
             }
         }
     },

@@ -43,7 +43,25 @@ export const INCOME_CATEGORIES: TransactionCategory[] = [
     'OTRO',
 ];
 
-export type ReportPeriod = 'diario' | 'semanal' | 'mensual' | 'todo';
+export type ReportPeriod = 'diario' | 'semanal' | 'mensual';
+export type TransactionTypeFilter = 'TODAS' | 'INGRESO' | 'EGRESO';
+
+export type ExpenseRequestStatus = 'PENDIENTE' | 'APROBADO' | 'DENEGADO';
+
+export interface ExpenseRequest {
+    id: string;
+    business_id: string;
+    user_id: string;
+    category: TransactionCategory;
+    amount: number;
+    description?: string;
+    transaction_date: string;
+    status: ExpenseRequestStatus;
+    created_by_name?: string;
+    approved_by?: string;
+    approved_at?: string;
+    created_at?: string;
+}
 
 export interface FinancialSummary {
     totalIncome: number;
